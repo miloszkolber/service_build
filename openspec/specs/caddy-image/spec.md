@@ -65,8 +65,8 @@ The image build SHALL apply version-specific upstream security fixes to affected
 
 #### Scenario: Affected dependency versions
 
-- **WHEN** the selected dependency graph contains x/net v0.60.0 or klauspost/compress v1.20.1
-- **THEN** the build replaces those versions with x/net v0.62.0 and compress v1.20.3 respectively
+- **WHEN** the selected dependency graph contains x/net v0.60.0, v0.62.0 or v0.63.0, or klauspost/compress v1.20.1
+- **THEN** the build replaces those versions with x/net v0.64.0 and compress v1.20.3 respectively
 - **AND** the pre-publication scan policy remains in force
 
 #### Scenario: Newer upstream dependencies
