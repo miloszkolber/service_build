@@ -47,8 +47,12 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 			{Name: "llama", RuntimeName: value("LLAMA_RUNTIME", "llama-runtime"), ListenHost: host, ListenPort: numbers["LLAMA_PROXY_PORT"], UpstreamPort: numbers["LLAMA_ARG_PORT"], HealthPath: "/health"},
 			{Name: "whisper", RuntimeName: value("WHISPER_RUNTIME", "whisper-runtime"), ListenHost: host, ListenPort: numbers["WHISPER_PROXY_PORT"], UpstreamPort: numbers["WHISPER_PORT"], HealthPath: "/health"},
 		}}
-		for _, route := range []struct{ prefix, name string }{{"XE_SERVE", xeServeBackend}, {"XE_SERVE_GEMMA", xeServeGemmaBackend}} {
-			model := getenv(route.prefix+"_MODEL")
+		for _, route := range []struct{ prefix, name string }{
+			{"XE_SERVE", xeServeBackend},
+			{"XE_SERVE_GEMMA", xeServeGemmaBackend},
+			{"XE_SERVE_3", xeServeThirdBackend},
+		} {
+			model := getenv(route.prefix + "_MODEL")
 			runtime, listener, upstream := getenv(route.prefix+"_RUNTIME"), getenv(route.prefix+"_PROXY_PORT"), getenv(route.prefix+"_PORT")
 			if runtime == "" && listener == "" && upstream == "" && model == "" {
 				continue
@@ -167,23 +171,28 @@ func validateConfig(c Config) error {
 	}
 	if c.PersistentProxy != nil {
 		names, runtimes, ports := map[string]bool{}, map[string]bool{}, map[int]bool{}
-		var models []BackendConfig
+		models := map[string]bool{}
+		sharedPort, xeCount := 0, 0
 		for _, b := range c.PersistentProxy.Backends {
 			if !dockerName(b.Name) || !dockerName(b.RuntimeName) || b.ListenPort < 1 || b.ListenPort > 65535 || b.UpstreamPort < 1 || b.UpstreamPort > 65535 || !validHealthPath(b.HealthPath) {
 				return fmt.Errorf("invalid persistent backend %q", b.Name)
 			}
+			shared := b.Model != "" && sharedPort == b.ListenPort
 			if b.Model != "" {
-				if !isXeServe(b) || strings.ContainsFunc(b.Model, unicode.IsSpace) {
+				if !isXeServe(b) || strings.ContainsFunc(b.Model, unicode.IsSpace) || models[b.Model] {
 					return fmt.Errorf("invalid xe-serve model ID")
 				}
-				models = append(models, b)
+				if sharedPort != 0 && !shared {
+					return fmt.Errorf("shared xe-serve requires the same proxy port")
+				}
+				models[b.Model], sharedPort = true, b.ListenPort
 			}
-			shared := b.Model != "" && len(models) == 2 && models[0].ListenPort == b.ListenPort
 			if names[b.Name] || runtimes[b.RuntimeName] || (ports[b.ListenPort] && !shared) {
 				return fmt.Errorf("duplicate backend name, runtime name, or listener port %q", b.Name)
 			}
 			names[b.Name], runtimes[b.RuntimeName], ports[b.ListenPort] = true, true, true
 			if isXeServe(b) {
+				xeCount++
 				for _, peer := range c.PersistentProxy.Backends {
 					if b.UpstreamPort == peer.ListenPort || (peer.Name != b.Name && (b.UpstreamPort == peer.UpstreamPort || b.ListenPort == peer.UpstreamPort)) {
 						return fmt.Errorf("xe-serve port collides with backend %q", peer.Name)
@@ -191,8 +200,8 @@ func validateConfig(c Config) error {
 				}
 			}
 		}
-		if len(models) != 0 && (len(models) != 2 || models[0].Model == models[1].Model || models[0].ListenPort != models[1].ListenPort) {
-			return fmt.Errorf("shared xe-serve requires two distinct models on the same proxy port")
+		if len(models) != 0 && (len(models) < 2 || len(models) != xeCount) {
+			return fmt.Errorf("shared xe-serve requires a distinct model ID for each of at least two runtimes")
 		}
 	}
 	return nil

@@ -398,6 +398,7 @@ type persistentState struct {
 const (
 	xeServeBackend      = "xe-serve"
 	xeServeGemmaBackend = "xe-serve-gemma"
+	xeServeThirdBackend = "xe-serve-3"
 )
 
 type PersistentServer struct {
@@ -419,9 +420,13 @@ func NewPersistentServer(c Config, d Docker) *PersistentServer {
 
 func (s *PersistentServer) Serve(ctx context.Context) error {
 	var routes []BackendConfig
+	sharedListener := false
 	for _, b := range s.config.PersistentProxy.Backends {
-		if b.Model != "" && b.Name == xeServeGemmaBackend {
-			continue // the first xe-serve listener owns both models
+		if b.Model != "" {
+			if sharedListener {
+				continue
+			}
+			sharedListener = true
 		}
 		l, err := net.Listen("tcp4", fmt.Sprintf("%s:%d", b.ListenHost, b.ListenPort))
 		if err != nil {
@@ -613,7 +618,7 @@ func xeConflicts(b, peer BackendConfig) bool {
 }
 
 func isXeServe(b BackendConfig) bool {
-	return b.Name == xeServeBackend || b.Name == xeServeGemmaBackend
+	return b.Name == xeServeBackend || b.Name == xeServeGemmaBackend || b.Name == xeServeThirdBackend
 }
 
 // The caller marks its own start under mu before checking the Docker state.
@@ -630,7 +635,7 @@ func (s *PersistentServer) peersStopped(ctx context.Context, b BackendConfig) bo
 			return false
 		}
 		if running {
-			if b.Model == "" || peer.Model == "" {
+			if b.Model == "" || peer.Model == "" || idlePeer != "" {
 				return false
 			}
 			idlePeer = peer.RuntimeName

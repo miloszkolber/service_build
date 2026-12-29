@@ -28,6 +28,19 @@ func TestSharedModelConfig(t *testing.T) {
 		}
 		env[key] = old
 	}
+	env["XE_SERVE_3_RUNTIME"], env["XE_SERVE_3_PORT"] = "three", "9003"
+	env["XE_SERVE_3_PROXY_PORT"], env["XE_SERVE_3_MODEL"] = "8001", "third"
+	if err := load(); err != nil {
+		t.Fatal(err)
+	}
+	for key, bad := range map[string]string{"XE_SERVE_3_MODEL": "first", "XE_SERVE_GEMMA_MODEL": "", "XE_SERVE_3_PORT": "9002", "XE_SERVE_3_PROXY_PORT": "8002", "XE_SERVE_3_RUNTIME": ""} {
+		old := env[key]
+		env[key] = bad
+		if load() == nil {
+			t.Errorf("accepted %s=%q", key, bad)
+		}
+		env[key] = old
+	}
 }
 
 type switchDocker struct{ admissionDocker }
@@ -64,7 +77,7 @@ func TestSharedModels(t *testing.T) {
 	}
 	d := &switchDocker{admissionDocker{runtimes: map[string]bool{}}}
 	c := Config{ConnectionIdleTimeoutSeconds: 3, StartupTimeoutSeconds: 2, PersistentProxy: &PersistentProxyConfig{Backends: []BackendConfig{
-		{Name: "llama", RuntimeName: "llama"}, backend(xeServeBackend, "one"), backend(xeServeGemmaBackend, "two"),
+		{Name: "llama", RuntimeName: "llama"}, backend(xeServeBackend, "one"), backend(xeServeGemmaBackend, "two"), backend(xeServeThirdBackend, "three"),
 	}}}
 	s := NewPersistentServer(c, d)
 	server := httptest.NewServer(s.modelHandler())
@@ -91,7 +104,7 @@ func TestSharedModels(t *testing.T) {
 		return string(data)
 	}
 	list := request("GET", "/v1/models", "", 200)
-	if !strings.Contains(list, `"id":"one"`) || !strings.Contains(list, `"id":"two"`) {
+	if !strings.Contains(list, `"id":"one"`) || !strings.Contains(list, `"id":"two"`) || !strings.Contains(list, `"id":"three"`) {
 		t.Fatal(list)
 	}
 	request("GET", "/health", "", 200)
@@ -112,6 +125,7 @@ func TestSharedModels(t *testing.T) {
 		t.Fatal("stream not flushed", err)
 	}
 	request("POST", "/v1/chat/completions", two, 503)
+	request("POST", "/v1/chat/completions", `{"model":"three"}`, 503)
 	close(finish)
 	if _, err := io.ReadAll(resp.Body); err != nil {
 		t.Fatal(err)
@@ -122,8 +136,13 @@ func TestSharedModels(t *testing.T) {
 	request("POST", "/v1/chat/completions", two, 503)
 	d.mu.Lock()
 	d.stopErr = nil
+	d.runtimes["two"] = true
 	d.mu.Unlock()
-	for _, model := range []string{"two", "one"} {
+	request("POST", "/v1/chat/completions", `{"model":"three"}`, 503)
+	d.mu.Lock()
+	d.runtimes["two"] = false
+	d.mu.Unlock()
+	for _, model := range []string{"two", "three", "one"} {
 		body := `{"model":"` + model + `","messages":[]}`
 		if got := request("POST", "/v1/chat/completions", body, 200); got != model+":"+body {
 			t.Fatal(got)
@@ -131,7 +150,7 @@ func TestSharedModels(t *testing.T) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.starts != 3 || d.stops != 2 || d.runtimes["two"] || !d.runtimes["one"] {
+	if d.starts != 4 || d.stops != 3 || d.runtimes["two"] || d.runtimes["three"] || !d.runtimes["one"] {
 		t.Fatal(d.starts, d.stops, d.runtimes)
 	}
 }
