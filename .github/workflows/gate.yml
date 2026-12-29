@@ -1,0 +1,49 @@
+name: Gate image
+on:
+  push:
+    branches: [main]
+    paths: ['gate/*.go', 'gate/go.mod', 'gate/Dockerfile', '.github/workflows/gate.yml']
+  pull_request:
+    paths: ['gate/*.go', 'gate/go.mod', 'gate/Dockerfile', '.github/workflows/gate.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: gate-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: gate/go.mod
+          cache: false
+      - name: Test and vet Gate
+        working-directory: gate
+        run: go test ./... && go vet ./...
+      - name: Check both profiles from the final image
+        working-directory: gate
+        run: |
+          docker build --pull --build-arg SOURCE_SHA="$GITHUB_SHA" -t gate:local .
+          docker run --rm --read-only --network none gate:local --health
+          container=$(docker create gate:local)
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          docker cp "$container:/app/gate" "$RUNNER_TEMP/gate"
+          GATE_BINARY="$RUNNER_TEMP/gate" go test . -run '^TestGateBinaryProfiles$' -count=1 -v
+      - name: Publish the tested Gate
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          base="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/gate"
+          for tag in "${GITHUB_SHA:0:12}" latest; do
+            docker tag gate:local "$base:$tag"
+            docker push "$base:$tag"
+          done

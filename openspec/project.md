@@ -2,11 +2,12 @@
 
 ## Scope
 
-`service_build` publishes independent service images built from upstream sources to GHCR as `latest` plus version tags. Caddy with the Cloudflare DNS provider is the first service.
+`service_build` owns Gate development and independent service image publication. Inference and streaming deployments remain with the consumers.
 
 | Deliverable | Source | Artifact |
 | --- | --- | --- |
 | Caddy image | `caddy/Dockerfile`, `caddy/healthcheck/` | `ghcr.io/miloszkolber/caddy` |
+| Gate | `gate/`, `.github/workflows/gate.yml` | `ghcr.io/miloszkolber/gate` |
 | Build inputs | `scripts/resolve_caddy.py`, `scripts/fingerprint.py` | Resolved JSON, fingerprint and OCI labels |
 | Release pipeline | `.github/workflows/caddy.yml`, `scripts/publish.py` | `latest` and Caddy release tags |
 

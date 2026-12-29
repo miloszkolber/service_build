@@ -1,8 +1,8 @@
 schema: spec-driven
 
 context: |
-  service_build publishes service images built from upstream sources. Caddy
-  with the Cloudflare DNS provider is the first image. See openspec/project.md
+  service_build develops Gate and builds Caddy with Cloudflare DNS.
+  See openspec/project.md
   for boundaries, openspec/specs/ for implemented contracts and caddy/ for the
   image build. Upstream Caddy and module behavior are external owners.
   Publication is not deployment.

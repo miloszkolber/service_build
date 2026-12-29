@@ -1,12 +1,15 @@
 # service_build
 
-Independent service images built from upstream sources and published to GHCR as `latest` plus version tags. Caddy with the Cloudflare DNS provider is the first service.
+Independent GHCR images. Publication does not restart consumers.
 
 | Service | Build | Image |
 | --- | --- | --- |
 | Caddy | [`caddy/`](caddy/README.md) | `ghcr.io/miloszkolber/caddy` |
+| Gate | [`gate/`](gate/README.md) | `ghcr.io/miloszkolber/gate` |
 
-## Build and release
+Gate serves inference and streaming. Relevant pushes and manual builds on `main` publish `latest` and a 12-character commit tag after both profiles pass. Pull requests only test.
+
+## Caddy build and release
 
 The Caddy workflow runs weekly on Monday at 03:17 UTC, and on relevant pushes, pull requests and manual dispatch. It resolves the latest stable Caddy release, the latest `caddy-dns/cloudflare` module version and the linux/amd64 digests of the builder and distroless runtime images. The image is built once, smoke-checked and scanned before the same candidate is published.
 
@@ -25,4 +28,4 @@ Dependabot proposes weekly GitHub Actions updates. Docker bases and upstream rel
 | [`caddy/`](caddy/README.md) | Caddy image, health probe, smoke configuration and build commands |
 | [`scripts/`](scripts/) | Input resolution, fingerprinting, publication, scanning and documentation checks |
 | [`openspec/`](openspec/README.md) | Implemented contracts and deferred backlog |
-| [`.github/workflows/`](.github/workflows/) | Caddy image and documentation workflows |
+| [`.github/workflows/`](.github/workflows/) | Gate, Caddy and documentation workflows |
