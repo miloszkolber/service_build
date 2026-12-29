@@ -6,6 +6,7 @@ Independent GHCR images. Publication does not restart consumers.
 | --- | --- | --- |
 | Caddy | [`caddy/`](caddy/README.md) | `ghcr.io/miloszkolber/caddy` |
 | Gate | [`gate/`](gate/README.md) | `ghcr.io/miloszkolber/gate` |
+| Swap controller | [`swap/`](swap/README.md) | `ghcr.io/miloszkolber/swap` |
 
 Gate serves inference and streaming. Relevant pushes and manual builds on `main` publish `latest` and a 12-character commit tag after both profiles pass. Pull requests only test.
 

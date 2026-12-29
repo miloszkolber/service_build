@@ -1,0 +1,42 @@
+name: Swap controller
+on:
+  push:
+    branches: [main]
+    paths: ['swap/*.go', 'swap/go.mod', 'swap/Dockerfile', 'swap/smoke.sh', '.github/workflows/swap.yml']
+  pull_request:
+    paths: ['swap/**', '.github/workflows/swap.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: swap-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  swap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: swap
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: swap/go.mod
+          cache: false
+      - run: go test ./... && go vet ./...
+      - run: docker build --pull --build-arg SOURCE_SHA="$GITHUB_SHA" -t swap:local . && bash smoke.sh
+      - name: Publish tested image
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          base="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/swap"
+          for tag in "${GITHUB_SHA:0:12}" latest; do
+            docker tag swap:local "$base:$tag"
+            docker push "$base:$tag"
+          done
