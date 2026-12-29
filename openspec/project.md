@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | Caddy image | `caddy/Dockerfile`, `caddy/healthcheck/` | `ghcr.io/miloszkolber/caddy` |
 | Gate | `gate/`, `.github/workflows/gate.yml` | `ghcr.io/miloszkolber/gate` |
+| Swap controller | `swap/`, `.github/workflows/swap.yml` | `ghcr.io/miloszkolber/swap` |
 | Build inputs | `scripts/resolve_caddy.py`, `scripts/fingerprint.py` | Resolved JSON, fingerprint and OCI labels |
 | Release pipeline | `.github/workflows/caddy.yml`, `scripts/publish.py` | `latest` and Caddy release tags |
 

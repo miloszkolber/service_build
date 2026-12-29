@@ -8,7 +8,7 @@ Independent GHCR images. Publication does not restart consumers.
 | Gate | [`gate/`](gate/README.md) | `ghcr.io/miloszkolber/gate` |
 | Swap controller | [`swap/`](swap/README.md) | `ghcr.io/miloszkolber/swap` |
 
-Gate serves inference and streaming. Relevant pushes and manual builds on `main` publish `latest` and a 12-character commit tag after both profiles pass. Pull requests only test.
+The swap controller schedules inference. Gate supports port handoff for streaming and a legacy inference profile. Relevant pushes and manual builds on `main` publish `latest` and a 12-character commit tag after final-image checks. Pull requests only test.
 
 ## Caddy build and release
 

@@ -14,6 +14,7 @@ This repository uses [OpenSpec](https://github.com/Fission-AI/OpenSpec) to keep 
 | Capability | Implementation and commands | Verification owner |
 | --- | --- | --- |
 | [Gate](specs/gate/spec.md) | [gate/](../gate/README.md) | Go tests, final-image profile checks and publication |
+| [Swap controller](specs/swap-controller/spec.md) | [swap/](../swap/README.md) | Go tests and final-image Docker lifecycle check |
 | [Caddy image](specs/caddy-image/spec.md) | [caddy/Dockerfile](../caddy/Dockerfile), [caddy/healthcheck/main.go](../caddy/healthcheck/main.go) | Image smoke checks and Trivy scan |
 | [Release pipeline](specs/release-pipeline/spec.md) | [.github/workflows](../.github/workflows/), [scripts/resolve_caddy.py](../scripts/resolve_caddy.py), [scripts/fingerprint.py](../scripts/fingerprint.py), [scripts/publish.py](../scripts/publish.py) | Workflow runs, fingerprint reuse and publication checks |
 

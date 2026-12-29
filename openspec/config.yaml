@@ -1,7 +1,7 @@
 schema: spec-driven
 
 context: |
-  service_build develops Gate and builds Caddy with Cloudflare DNS.
+  service_build develops Gate, packages llama-swap and builds Caddy with Cloudflare DNS.
   See openspec/project.md
   for boundaries, openspec/specs/ for implemented contracts and caddy/ for the
   image build. Upstream Caddy and module behavior are external owners.
