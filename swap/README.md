@@ -1,11 +1,9 @@
-# Swap controller
+# Native llama-swap
 
-The image packages the checksum-pinned Linux amd64 llama-swap v287 release. The adapter starts the scheduler on a private Unix socket, not a public admin endpoint. Mount a trusted JSON catalog read-only at `/etc/catalog.json`, a writable `/tmp` tmpfs and the Docker socket. Docker access is host privileged. Use host networking and grant the socket group. Never share managed container names between controllers.
+The image packages the checksum-pinned Linux amd64 llama-swap v287 binary and Docker CLI. [The smoke test](smoke.sh) shows a complete fixture. [Actions](../.github/workflows/swap.yml) tests the final image before publishing.
 
-Mount trusted native llama-swap YAML read-only at `/etc/swap.yaml`. See [smoke.sh](smoke.sh) for both files. The catalog only assigns base IDs to containers and loopback listeners, with `audio` for a dedicated transcription listener. The YAML owns commands, proxies, capacity, TTL and filters. Keep each `cmd` and `cmdStop` target identical to the catalog container. Use a stop grace period longer than the unload timeout.
+Mount trusted native YAML at `/etc/swap.yaml` and the Docker socket at `/var/run/docker.sock`. Grant the socket group and a writable `/tmp`. Socket access is host privileged. The default listener is loopback on port 4667. Use host networking and expose only inference paths through the reverse proxy. Keep management private. Native explicit unload can interrupt active calls.
 
-The adapter stops catalog containers on startup, including after a crash. It uses Docker start and wait as the supervised command and Docker stop as `cmdStop`. Before accepting requests it reads resolved aliases from private `/v1/models`. Keep all base models listed. Use `filters.setParamsByID` for presets and `useModelName` to send the base ID to the backend. Do not configure selectors or profiles that redirect IDs across listeners. Recreate the idle controller after edits. JSON inference uses native filters; legacy audio, capabilities, tokenization and singular embedding paths use passthrough.
+Set `SWAP_OWNER` to a unique, stable identifier. Every runtime must use `docker run --rm --label llama-swap.owner=${env.SWAP_OWNER}` with a unique name and a matching `cmdStop` using `docker stop`. Bind sources must exist on the Docker host. Keep `unloadTimeout` longer than the stop grace period. The [startup script](start.sh) stops survivors with that owner label after a crash, then replaces itself with the upstream binary. Never run two controllers with the same owner.
 
-Listener sockets queue connections until the scheduler is healthy. `POST /models/unload` returns HTTP 409 with `Retry-After` while the requested model has outstanding calls. Do not retry by force. Capacity swaps and idle expiry remain scheduler decisions. The adapter serves its own model listings, so the private scheduler disables automatic capability probes, performance polling and prompt captures.
-
-Run `go test -race ./...` and `go vet ./...` here. The [workflow](../.github/workflows/swap.yml) tests real container wake and expiry on an isolated runner before publishing commit and latest tags on main.
+Use `filters.setParamsByID` with `includeAliasesInList: true` for discoverable presets. `useModelName` forwards the base ID. Set `SWAP_PORT` for the health check if overriding the listener.
