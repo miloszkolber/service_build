@@ -24,15 +24,13 @@ import (
 const socket = "/tmp/swap.sock"
 
 type Model struct {
-	ID, Container      string
-	Listen, Port, Cost int
-	Capacities         map[string]int
-	Audio              bool
+	ID, Container string
+	Listen        int
+	Audio         bool
+	Aliases       []string `json:"-"`
 }
 type Catalog struct {
-	Pools  map[string]int
 	Models []Model
-	TTL    int
 }
 
 var safe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
@@ -86,32 +84,49 @@ func run(name string) error {
 	}
 	return docker(context.Background(), name, "wait")
 }
-func (c Catalog) config() ([]byte, error) {
-	models := map[string]any{}
-	used := map[string]bool{}
-	for _, m := range c.Models {
-		if !safe.MatchString(m.ID) || !safe.MatchString(m.Container) || used[m.Container] || models[m.ID] != nil || m.Listen <= 0 || m.Port <= 0 || len(m.Capacities) == 0 {
-			return nil, fmt.Errorf("invalid or duplicate model %q", m.ID)
-		}
-		used[m.Container] = true
-		models[m.ID] = map[string]any{
-			"cmd": "/app/adapter run " + m.Container, "cmdStop": "/app/adapter stop " + m.Container,
-			"proxy": fmt.Sprintf("http://127.0.0.1:%d", m.Port), "checkEndpoint": "/health",
-			"capacities": m.Capacities, "evict_cost": m.Cost,
-			"capabilities": map[string]bool{"disableAuto": true},
+
+// Read resolved aliases, including macro expansion, from the pinned scheduler.
+func (c Catalog) discover() error {
+	res, err := (&http.Client{Transport: upstream, Timeout: 5 * time.Second}).Get("http://swap/v1/models")
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return fmt.Errorf("scheduler discovery: %s", res.Status)
+	}
+	var list struct {
+		Data []struct {
+			ID   string
+			Meta struct {
+				LlamaSwap struct {
+					Type    string
+					Aliases []string
+				}
+			}
 		}
 	}
-	if len(models) == 0 || c.TTL <= 0 {
-		return nil, fmt.Errorf("empty catalog or invalid TTL")
+	if err = json.NewDecoder(res.Body).Decode(&list); err != nil {
+		return err
 	}
-	return json.Marshal(map[string]any{
-		"models": models, "healthCheckTimeout": 180, "globalTTL": c.TTL, "unloadTimeout": 35,
-		"captureBuffer": 0, "logRequests": false, "sendLoadingState": false,
-		"performance": map[string]bool{"disabled": true},
-		"routing": map[string]any{"router": map[string]any{
-			"use": "capacity", "settings": map[string]any{"capacity": map[string]any{"pools": c.Pools}},
-		}},
-	})
+	models := map[string][]string{}
+	for _, item := range list.Data {
+		if item.Meta.LlamaSwap.Type == "model" {
+			models[item.ID] = item.Meta.LlamaSwap.Aliases
+		}
+	}
+	for i, m := range c.Models {
+		aliases, ok := models[m.ID]
+		if !ok {
+			return fmt.Errorf("missing scheduler model %q", m.ID)
+		}
+		c.Models[i].Aliases = aliases
+		delete(models, m.ID)
+	}
+	if len(models) > 0 {
+		return fmt.Errorf("scheduler contains unmanaged models")
+	}
+	return nil
 }
 func ready() bool {
 	r, err := (&http.Client{Transport: upstream, Timeout: 2 * time.Second}).Get("http://swap/health")
@@ -129,8 +144,13 @@ func scoped(models []Model, transport http.RoundTripper) http.Handler {
 	// Each model belongs to exactly one listener. Cover queued requests and
 	// the entire response copy, not just receipt of upstream headers.
 	leases := make(map[string]*sync.RWMutex, len(models))
+	base := map[string]string{}
 	for _, m := range models {
 		leases[m.ID] = new(sync.RWMutex)
+		base[m.ID] = m.ID
+		for _, alias := range m.Aliases {
+			base[alias] = m.ID
+		}
 	}
 	proxy := httputil.ReverseProxy{Transport: transport, Rewrite: func(p *httputil.ProxyRequest) {
 		p.Out.URL.Scheme = "http"
@@ -147,7 +167,9 @@ func scoped(models []Model, transport http.RoundTripper) http.Handler {
 		if r.Method == "GET" && (path == "/v1/models" || path == "/models") {
 			data := []any{}
 			for _, m := range models {
-				data = append(data, map[string]string{"id": m.ID, "object": "model", "owned_by": "local"})
+				for _, id := range append([]string{m.ID}, m.Aliases...) {
+					data = append(data, map[string]string{"id": id, "object": "model", "owned_by": "local"})
+				}
 			}
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
@@ -166,12 +188,19 @@ func scoped(models []Model, transport http.RoundTripper) http.Handler {
 				http.Error(w, "invalid or oversized request", 413)
 				return
 			}
-			var body struct{ Model string }
-			if json.Unmarshal(raw, &body) != nil {
+			// Collapse duplicate keys before forwarding: the scheduler's JSON
+			// parser and encoding/json otherwise disagree on the selected model.
+			var body map[string]json.RawMessage
+			if json.Unmarshal(raw, &body) != nil || json.Unmarshal(body["model"], &id) != nil {
 				http.Error(w, "invalid JSON", 400)
 				return
 			}
-			id = body.Model
+			raw, err = json.Marshal(body)
+			if err != nil {
+				http.Error(w, "invalid JSON", 400)
+				return
+			}
+			r.Header.Set("Content-Type", "application/json")
 			r.Body = io.NopCloser(bytes.NewReader(raw))
 			r.ContentLength = int64(len(raw))
 			r.TransferEncoding = nil
@@ -179,10 +208,8 @@ func scoped(models []Model, transport http.RoundTripper) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		for _, m := range models {
-			if m.ID != id {
-				continue
-			}
+		if canonical, ok := base[id]; ok {
+			id = canonical
 			if path == "/models/unload" {
 				if !leases[id].TryLock() {
 					w.Header().Set("Retry-After", "1")
@@ -200,7 +227,10 @@ func scoped(models []Model, transport http.RoundTripper) http.Handler {
 				if r.Context().Err() != nil {
 					return
 				}
-				r.URL.Path = "/upstream/" + id + path
+				switch path {
+				case "/v1/audio/transcriptions", "/inference", "/v1/capabilities", "/tokenize", "/detokenize", "/embedding":
+					r.URL.Path = "/upstream/" + id + path
+				}
 			}
 			proxy.ServeHTTP(w, r)
 			return
@@ -212,41 +242,44 @@ func scoped(models []Model, transport http.RoundTripper) http.Handler {
 var allowed = map[string]bool{"/models/unload": true, "/v1/chat/completions": true, "/v1/completions": true, "/v1/embeddings": true, "/v1/responses": true, "/v1/messages": true, "/v1/messages/count_tokens": true, "/tokenize": true, "/detokenize": true, "/completion": true, "/embedding": true}
 
 func serve(c Catalog) error {
-	data, err := c.config()
-	if err != nil {
+	if len(c.Models) == 0 {
+		return fmt.Errorf("empty catalog")
+	}
+	if _, err := os.Stat("/etc/swap.yaml"); err != nil {
 		return err
 	}
-	if err = os.WriteFile("/tmp/swap.yaml", data, 0600); err != nil {
-		return err
+	scopes := map[int][]int{}
+	used, ids := map[string]bool{}, map[string]bool{}
+	for i, m := range c.Models {
+		if !safe.MatchString(m.ID) || !safe.MatchString(m.Container) || used[m.Container] || ids[m.ID] || m.Listen <= 0 {
+			return fmt.Errorf("invalid or duplicate model %q", m.ID)
+		}
+		used[m.Container], ids[m.ID] = true, true
+		scopes[m.Listen] = append(scopes[m.Listen], i)
 	}
-	scopes := map[int][]Model{}
-	for _, m := range c.Models {
-		scopes[m.Listen] = append(scopes[m.Listen], m)
-	}
-	var servers []*http.Server
-	var sockets []net.Listener
-	for port, models := range scopes {
+	sockets := map[int]net.Listener{}
+	for port := range scopes {
 		l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
 		if err != nil {
 			return err
 		}
 		defer l.Close()
-		sockets = append(sockets, l)
-		servers = append(servers, &http.Server{Handler: listener(models), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second})
+		sockets[port] = l
 	}
 	// Only these pre-created containers belong to this controller. Fail closed
 	// if Docker cannot reconcile them before the scheduler starts empty.
 	for _, m := range c.Models {
-		if err = stop(m.Container); err != nil {
+		if err := stop(m.Container); err != nil {
 			return err
 		}
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer cancel()
 	os.Remove(socket)
-	child := exec.Command("/app/llama-swap", "-config", "/tmp/swap.yaml", "-listen", "unix://"+socket)
+	child := exec.Command("/app/llama-swap", "-config", "/etc/swap.yaml", "-listen", "unix://"+socket)
 	child.Stdout = os.Stdout
 	child.Stderr = os.Stderr
+	var err error
 	if err = child.Start(); err != nil {
 		return err
 	}
@@ -270,7 +303,19 @@ func serve(c Catalog) error {
 		case <-time.After(25 * time.Millisecond):
 		}
 	}
-	for i, s := range servers {
+	if err = c.discover(); err != nil {
+		child.Process.Signal(syscall.SIGTERM)
+		<-done
+		return err
+	}
+	var servers []*http.Server
+	for i, indexes := range scopes {
+		var models []Model
+		for _, index := range indexes {
+			models = append(models, c.Models[index])
+		}
+		s := &http.Server{Handler: listener(models), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+		servers = append(servers, s)
 		go func() {
 			if err := s.Serve(sockets[i]); err != http.ErrServerClosed {
 				log.Print(err)

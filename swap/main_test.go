@@ -14,9 +14,13 @@ func TestUnloadDuringStream(t *testing.T) {
 	reader, writer := io.Pipe()
 	defer writer.Close()
 	started := make(chan struct{})
-	h := scoped([]Model{{ID: "chat"}, {ID: "other"}}, rt(func(r *http.Request) (*http.Response, error) {
+	h := scoped([]Model{{ID: "chat", Aliases: []string{"chat:code"}}, {ID: "other"}}, rt(func(r *http.Request) (*http.Response, error) {
 		resp := &http.Response{StatusCode: 200, Header: make(http.Header), Body: http.NoBody}
-		if r.URL.Path == "/upstream/chat/v1/chat/completions" {
+		if r.URL.Path == "/v1/chat/completions" {
+			raw, _ := io.ReadAll(r.Body)
+			if string(raw) != `{"model":"chat:code"}` {
+				t.Errorf("alias lost: %s", raw)
+			}
 			resp.Body = reader
 			close(started)
 		} else if !strings.HasPrefix(r.URL.Path, "/api/models/unload/") {
@@ -30,7 +34,7 @@ func TestUnloadDuringStream(t *testing.T) {
 		return w
 	}
 	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- request("/v1/chat/completions", "chat") }()
+	go func() { done <- request("/v1/chat/completions", "chat:code") }()
 	select {
 	case <-started:
 	case <-time.After(time.Second):
@@ -40,6 +44,9 @@ func TestUnloadDuringStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	if w := request("/models/unload", "chat"); w.Code != 409 || w.Header().Get("Retry-After") == "" {
+		t.Fatal(w.Code)
+	}
+	if w := request("/models/unload", "chat:code"); w.Code != 409 {
 		t.Fatal(w.Code)
 	}
 	if w := request("/models/unload", "other"); w.Code != 200 {
