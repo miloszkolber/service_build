@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"regexp"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -93,12 +94,24 @@ func (c Catalog) config() ([]byte, error) {
 			return nil, fmt.Errorf("invalid or duplicate model %q", m.ID)
 		}
 		used[m.Container] = true
-		models[m.ID] = map[string]any{"cmd": "/app/adapter run " + m.Container, "cmdStop": "/app/adapter stop " + m.Container, "proxy": fmt.Sprintf("http://127.0.0.1:%d", m.Port), "checkEndpoint": "/health", "capacities": m.Capacities, "evict_cost": m.Cost}
+		models[m.ID] = map[string]any{
+			"cmd": "/app/adapter run " + m.Container, "cmdStop": "/app/adapter stop " + m.Container,
+			"proxy": fmt.Sprintf("http://127.0.0.1:%d", m.Port), "checkEndpoint": "/health",
+			"capacities": m.Capacities, "evict_cost": m.Cost,
+			"capabilities": map[string]bool{"disableAuto": true},
+		}
 	}
 	if len(models) == 0 || c.TTL <= 0 {
 		return nil, fmt.Errorf("empty catalog or invalid TTL")
 	}
-	return json.Marshal(map[string]any{"models": models, "healthCheckTimeout": 180, "globalTTL": c.TTL, "unloadTimeout": 35, "captureBuffer": 0, "logRequests": false, "sendLoadingState": false, "routing": map[string]any{"router": map[string]any{"use": "capacity", "settings": map[string]any{"capacity": map[string]any{"pools": c.Pools}}}}})
+	return json.Marshal(map[string]any{
+		"models": models, "healthCheckTimeout": 180, "globalTTL": c.TTL, "unloadTimeout": 35,
+		"captureBuffer": 0, "logRequests": false, "sendLoadingState": false,
+		"performance": map[string]bool{"disabled": true},
+		"routing": map[string]any{"router": map[string]any{
+			"use": "capacity", "settings": map[string]any{"capacity": map[string]any{"pools": c.Pools}},
+		}},
+	})
 }
 func ready() bool {
 	r, err := (&http.Client{Transport: upstream, Timeout: 2 * time.Second}).Get("http://swap/health")
@@ -109,7 +122,17 @@ func ready() bool {
 	return r.StatusCode == 200
 }
 func listener(models []Model) http.Handler {
-	proxy := httputil.ReverseProxy{Transport: upstream, Rewrite: func(p *httputil.ProxyRequest) {
+	return scoped(models, upstream)
+}
+
+func scoped(models []Model, transport http.RoundTripper) http.Handler {
+	// Each model belongs to exactly one listener. Cover queued requests and
+	// the entire response copy, not just receipt of upstream headers.
+	leases := make(map[string]*sync.RWMutex, len(models))
+	for _, m := range models {
+		leases[m.ID] = new(sync.RWMutex)
+	}
+	proxy := httputil.ReverseProxy{Transport: transport, Rewrite: func(p *httputil.ProxyRequest) {
 		p.Out.URL.Scheme = "http"
 		p.Out.URL.Host = "swap"
 		p.Out.Host = "swap"
@@ -161,11 +184,22 @@ func listener(models []Model) http.Handler {
 				continue
 			}
 			if path == "/models/unload" {
+				if !leases[id].TryLock() {
+					w.Header().Set("Retry-After", "1")
+					http.Error(w, "model busy", http.StatusConflict)
+					return
+				}
+				defer leases[id].Unlock()
 				r.URL.Path = "/api/models/unload/" + id
 				r.Body = http.NoBody
 				r.ContentLength = 0
 				r.URL.RawQuery = ""
 			} else {
+				leases[id].RLock()
+				defer leases[id].RUnlock()
+				if r.Context().Err() != nil {
+					return
+				}
 				r.URL.Path = "/upstream/" + id + path
 			}
 			proxy.ServeHTTP(w, r)
@@ -218,6 +252,24 @@ func serve(c Catalog) error {
 	}
 	done := make(chan error, 1)
 	go func() { done <- child.Wait() }()
+	// The listening sockets already queue connections. Don't accept and
+	// proxy them during the interval before the child binds its Unix socket.
+	startup := time.NewTimer(15 * time.Second)
+	defer startup.Stop()
+	for !ready() {
+		select {
+		case err = <-done:
+			return fmt.Errorf("scheduler exited during startup: %v", err)
+		case <-ctx.Done():
+			child.Process.Signal(syscall.SIGTERM)
+			return <-done
+		case <-startup.C:
+			child.Process.Kill()
+			<-done
+			return fmt.Errorf("scheduler readiness timed out")
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
 	for i, s := range servers {
 		go func() {
 			if err := s.Serve(sockets[i]); err != http.ErrServerClosed {

@@ -7,7 +7,53 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestUnloadDuringStream(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	started := make(chan struct{})
+	h := scoped([]Model{{ID: "chat"}, {ID: "other"}}, rt(func(r *http.Request) (*http.Response, error) {
+		resp := &http.Response{StatusCode: 200, Header: make(http.Header), Body: http.NoBody}
+		if r.URL.Path == "/upstream/chat/v1/chat/completions" {
+			resp.Body = reader
+			close(started)
+		} else if !strings.HasPrefix(r.URL.Path, "/api/models/unload/") {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		return resp, nil
+	}))
+	request := func(path, id string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader(`{"model":"`+id+`"}`)))
+		return w
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- request("/v1/chat/completions", "chat") }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("stream never opened")
+	}
+	if _, err := io.WriteString(writer, "first"); err != nil {
+		t.Fatal(err)
+	}
+	if w := request("/models/unload", "chat"); w.Code != 409 || w.Header().Get("Retry-After") == "" {
+		t.Fatal(w.Code)
+	}
+	if w := request("/models/unload", "other"); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	io.WriteString(writer, "last")
+	writer.Close()
+	if w := <-done; w.Body.String() != "firstlast" {
+		t.Fatal(w.Body.String())
+	}
+	if w := request("/models/unload", "chat"); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+}
 
 func TestBoundary(t *testing.T) {
 	h := listener([]Model{{ID: "chat"}})
