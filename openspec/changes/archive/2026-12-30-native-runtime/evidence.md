@@ -1,0 +1,3 @@
+# Verification
+
+[Actions 52651594382](https://github.com/miloszkolber/service_build/actions/runs/52651594382) tested revision `c9d0370eeae2` before publishing matching commit and latest digests `sha256:a806649c5cf2585b36b846b7a9e4738e153c1f20dddddcc892d29ec300e9e0e0`. The final image listed presets without loading, applied defaults and client overrides in one container, recovered after a forced scheduler exit without stopping a different owner's container and removed the replacement after TTL. The fixture used HTTP, not GPU inference. Deployment checks separately verified real chat, transcription and graceful cleanup.
